@@ -92,21 +92,18 @@ def tembus_krakenfiles(url, session):
     try:
         r = session.get(url, timeout=15)
         
-        # Taktik 1: Cari <source src="...">
         match_source = re.search(r'<source[^>]+src=["\']([^"\']+)["\']', r.text, re.I)
         if match_source:
             vid_url = match_source.group(1)
             if vid_url.startswith('//'): vid_url = 'https:' + vid_url
             return bersihkan_link(vid_url)
             
-        # Taktik 2: Cari JSON JWPlayer file: "..."
         match_file = re.search(r'file\s*:\s*["\']([^"\']+)["\']', r.text, re.I)
         if match_file:
             vid_url = match_file.group(1)
             if vid_url.startswith('//'): vid_url = 'https:' + vid_url
             return bersihkan_link(vid_url)
             
-        # Taktik 3: M3U8 atau MP4 fallback
         match_ext = re.search(r'(https?://[^"\'<>]+?\.(?:mp4|m3u8)[^"\'<>]*)', r.text, re.I)
         if match_ext: return bersihkan_link(match_ext.group(1))
         
@@ -350,6 +347,8 @@ def cari_link_video(html_text, target_url):
 @app.route('/api/scrape', methods=['GET'])
 def api_scrape():
     target_url = request.args.get('url')
+    karcis_cookie = request.args.get('cookie', '') # 👈 Tangkap Karcis dari HTML
+
     if not target_url: return jsonify({"status": "error", "message": "URL kosong"}), 400
     
     decode_url = target_url
@@ -372,6 +371,9 @@ def api_scrape():
         
     session = create_op_session()
     session.headers.update({'Referer': referer_sakti})
+    
+    if karcis_cookie: 
+        session.headers.update({'Cookie': karcis_cookie}) # 👈 Pasang Karcis
     
     if 'short.icu' in decode_url.lower() or 'bit.ly' in decode_url.lower(): decode_url = resolve_short_url(decode_url, session)
     
@@ -443,13 +445,15 @@ def api_scrape():
 def api_proxy():
     video_url = request.args.get('url', '')
     ref_asli = request.args.get('referer', '')
+    karcis_cookie = request.args.get('cookie', '') # 👈 Tangkap Karcis dari HTML
+
     if not video_url: return "URL kosong", 400
     
     if any(bad in video_url.lower() for bad in ['mega.nz', 'abyssplayer.com', 'awstream', 'idocdn']): return "Server Blacklist Terdeteksi!", 403
 
     if 'X-Amz' not in video_url and 'expire=' not in video_url:
         for key, value in request.args.items():
-            if key not in ['url', 'referer'] and f"{key}=" not in video_url: video_url += f"&{key}={value}"
+            if key not in ['url', 'referer', 'cookie'] and f"{key}=" not in video_url: video_url += f"&{key}={value}"
             
     video_url = bersihkan_link(video_url)
     video_url = transmutasi_halahgan(video_url)
@@ -466,6 +470,8 @@ def api_proxy():
     if perlu_dicegat:
         print(f"\n[⚠️ INTERCEPT] Webpage nyamar jadi Video terdeteksi! Membedah ulang...")
         session = create_op_session()
+        if karcis_cookie: session.headers.update({'Cookie': karcis_cookie}) # 👈 Pasang Karcis
+        
         real_mp4 = None
         cek_url = video_url
         try:
@@ -521,6 +527,9 @@ def api_proxy():
         'Connection': 'keep-alive'
     }
     
+    if karcis_cookie: 
+        headers['Cookie'] = karcis_cookie # 👈 Pasang Karcis saat stream
+    
     req_range = request.headers.get('Range')
     if req_range and not ('.m3u8' in url_lower or 'mpegurl' in url_lower):
         headers['Range'] = req_range
@@ -530,9 +539,11 @@ def api_proxy():
             r = std_requests.get(video_url, headers=headers, stream=True, allow_redirects=True, verify=False, timeout=15)
             if r.status_code >= 400:
                 session = create_op_session()
+                if karcis_cookie: session.headers.update({'Cookie': karcis_cookie})
                 r = session.get(video_url, headers=headers, stream=True, allow_redirects=True, timeout=15)
         except Exception:
             session = create_op_session()
+            if karcis_cookie: session.headers.update({'Cookie': karcis_cookie})
             r = session.get(video_url, headers=headers, stream=True, allow_redirects=True, timeout=15)
             
         if r.status_code >= 400: return f"Gudang memblokir proxy (Code: {r.status_code})", r.status_code
@@ -549,12 +560,12 @@ def api_proxy():
                         def replacer(match):
                             uri = match.group(1)
                             if not uri.startswith('http'): uri = urljoin(video_url, uri)
-                            return f'URI="/api/proxy?url={quote(uri, safe="")}&referer={quote(ref_sakti, safe="")}"'
+                            return f'URI="/api/proxy?url={quote(uri, safe="")}&referer={quote(ref_sakti, safe="")}&cookie={quote(karcis_cookie, safe="")}"'
                         line = re.sub(r'URI="([^"]+)"', replacer, line)
                     rewritten_lines.append(line)
                 else:
                     abs_uri = line if line.startswith('http') else urljoin(video_url, line)
-                    rewritten_lines.append(f"/api/proxy?url={quote(abs_uri, safe='')}&referer={quote(ref_sakti, safe='')}")
+                    rewritten_lines.append(f"/api/proxy?url={quote(abs_uri, safe='')}&referer={quote(ref_sakti, safe='')}&cookie={quote(karcis_cookie, safe='')}")
             return Response("\n".join(rewritten_lines), status=200, headers={'Content-Type': 'application/vnd.apple.mpegurl', 'Access-Control-Allow-Origin': '*'})
             
         def generate():
@@ -573,6 +584,6 @@ def api_proxy():
 
 if __name__ == '__main__':
     print("==================================================================")
-    print("🚀 PYTHON HYBRID STREAMER (V71 - THE KRAKEN SLAYER) AKTIF         ")
+    print("🚀 PYTHON HYBRID STREAMER (V72 - KODE PENCURI KARCIS AKTIF)       ")
     print("==================================================================")
     app.run(host='0.0.0.0', port=3001, debug=True, threaded=True)
