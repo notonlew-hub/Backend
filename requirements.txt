@@ -1,0 +1,8 @@
+Flask
+Flask-Cors
+curl_cffi
+beautifulsoup4
+lxml
+requests
+gunicorn
+
