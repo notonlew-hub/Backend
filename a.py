@@ -1,3 +1,4 @@
+import os
 from flask import Flask, request, Response, jsonify, stream_with_context
 from flask_cors import CORS
 from curl_cffi import requests as cffi_requests
@@ -42,7 +43,6 @@ def transmutasi_halahgan(url):
     if not url: return url
     if 'dondon.my.id' in url.lower() or 'stor.halahgan.com' in url.lower():
         parsed = urlparse(url)
-        # HAPUS .replace kurung siku dan kurung biasa agar nama file aslinya utuh
         path = unquote(parsed.path)
         path = quote(path, safe='/%')
         
@@ -91,6 +91,35 @@ def resolve_short_url(url, session):
 # ==========================================
 # GUDANG SCRAPER VIP
 # ==========================================
+def tembus_wibufile(url, session):
+    print(f"\n  [⚡ ACTION] Membedah Wibufile Embed: {url}")
+    session.headers.update({'Referer': 'https://samehadaku.email/'})
+    try:
+        r = session.get(url, timeout=15)
+        html_text = unpack_js(r.text).replace('\\/', '/')
+        for m in re.finditer(r'atob\s*\(\s*["\']([^"\']+)["\']\s*\)', html_text):
+            try: html_text += " " + base64.b64decode(m.group(1)).decode('utf-8').replace('\\/', '/')
+            except: pass
+
+        pola_brutal = [
+            r'(https?://s\d+\.wibufile\.com/[^"\'<>]+)',
+            r'(https?://[^"\'<>]+?\.(?:mp4|m3u8|mkv)[^"\'<>]*)',
+            r'file\s*:\s*["\']([^"\']+)["\']',
+            r'src\s*:\s*["\']([^"\']+)["\']',
+            r'<source[^>]+src=["\']([^"\']+)["\']'
+        ]
+        
+        for pola in pola_brutal:
+            for match in re.findall(pola, html_text, re.I):
+                l_cl = bersihkan_link(match)
+                if l_cl.startswith('/'): l_cl = urljoin(url, l_cl)
+                if any(ext in l_cl.lower() for ext in ['.mp4', '.m3u8', '.mkv']) and ('wibufile' in l_cl.lower() or 'video' in l_cl.lower()):
+                    print(f"  [✅ BERHASIL] Link Wibufile Ditemukan: {l_cl}")
+                    return l_cl
+    except Exception as e:
+        print(f"  [💥 WIBUFILE GAGAL] {e}")
+    return None
+
 def tembus_krakenfiles(url, session):
     session.headers.update({'Referer': 'https://krakenfiles.com/'})
     try:
@@ -229,6 +258,7 @@ def tembus_filedon(url, session, valid_referer):
     return None
 
 def tembus_mitedrive(url, session, valid_referer):
+    print(f"\n  [⚡ ACTION] Membedah Mitedrive/Berkasdrive: {url}")
     session.headers.update({'Referer': valid_referer, 'Accept': '*/*'})
     cek_url = url
     try:
@@ -239,12 +269,18 @@ def tembus_mitedrive(url, session, valid_referer):
                 pad = len(b64_str) % 4
                 if pad: b64_str += '=' * (4 - pad)
                 decoded = base64.b64decode(b64_str).decode('utf-8')
-                if decoded.startswith('http'): cek_url = decoded
+                if decoded.startswith('http'): 
+                    cek_url = decoded
+                    print(f"  [🔍 DECODE] Target asli ditemukan: {cek_url}")
             except: pass
 
         r = session.get(cek_url, timeout=15)
         html_text = unpack_js(r.text)
         
+        for m in re.finditer(r'atob\s*\(\s*["\']([^"\']+)["\']\s*\)', html_text):
+            try: html_text += " " + base64.b64decode(m.group(1)).decode('utf-8').replace('\\/', '/')
+            except: pass
+            
         vid_path = urlparse(r.url).path
         if '/view/' in vid_path:
             embed_url = r.url.replace('/view/', '/embed/')
@@ -256,18 +292,31 @@ def tembus_mitedrive(url, session, valid_referer):
         try:
             vid_id = vid_path.strip('/').split('/')[-1]
             dom_api = f"{urlparse(r.url).scheme}://{urlparse(r.url).netloc}"
+            print(f"  [🔍 API PROBE] Menembak API Source: {dom_api}/api/source/{vid_id}")
+            
             for ep in [f"{dom_api}/api/source/{vid_id}", f"{dom_api}/source/{vid_id}"]:
                 try:
-                    r_post = session.post(ep, headers={'X-Requested-With':'XMLHttpRequest'}, timeout=5)
+                    payload = {'r': valid_referer, 'd': dom_api.replace('https://', '')}
+                    r_post = session.post(ep, headers={'X-Requested-With':'XMLHttpRequest', 'Referer': r.url}, data=payload, timeout=5)
+                    print(f"  [🔍 HASIL API] -> {r_post.text[:100]}...")
+                    
                     try:
-                        for val in r_post.json().values():
+                        json_data = r_post.json()
+                        if 'data' in json_data:
+                            if isinstance(json_data['data'], list):
+                                for item in json_data['data']:
+                                    if isinstance(item, dict) and 'file' in item: html_text += f' "{item["file"]}" '
+                            elif isinstance(json_data['data'], str):
+                                html_text += f' "{json_data["data"]}" '
+                        
+                        for val in json_data.values():
                             if isinstance(val, str) and ('http' in val or '//' in val): html_text += f' "{val}" '
                     except: html_text += " " + r_post.text
                 except: pass
         except: pass
 
         pola_brutal = [
-            r'(https?://stor\.halahgan\.com/stream/[^"\'<>]+)',
+            r'(https?://stor\.halahgan\.com[^"\'<>]+)',
             r'(https?://[a-zA-Z0-9.-]+dondon\.my\.id/[^"\'<>]+)',
             r'(https?://[a-zA-Z0-9.-]+\.cloudflarestorage\.com/[^"\'<>]+)',
             r'(https?://[a-zA-Z0-9_.-]+googlevideo\.com/videoplayback[^"\'<>]+)',
@@ -281,29 +330,27 @@ def tembus_mitedrive(url, session, valid_referer):
                 if l_cl.startswith('/'): l_cl = urljoin(r.url, l_cl)
                 if any(bad in l_cl.lower() for bad in ['.png', '.jpg', '.css', '.js']): continue
                 if any(ext in l_cl.lower() for ext in ['.mp4', '.m3u8', '.mkv', 'googlevideo', 'cloudflarestorage', 'dondon.my.id', 'stor.halahgan.com']):
+                    print(f"  [✅ BERHASIL] Link Mitedrive Ditemukan: {l_cl}")
                     return transmutasi_halahgan(l_cl) 
-    except Exception: pass
+    except Exception as e: 
+        print(f"  [💥 MITEDRIVE GAGAL] {e}")
+        
     return None
 
 def tembus_halahgan(url, session):
     print(f"\n  [⚡ ACTION] Membedah Halahgan (Mode Detektif): {url}")
     
     try:
-        # Ekstrak ID Video dari URL (misal dari /streaming//rNlK8X)
         parsed = urlparse(url)
         path_parts = [p for p in parsed.path.split('/') if p]
         vid_id = path_parts[-1] if path_parts else ''
         
-        # Set Header meniru Curl/Browser
         session.headers.update({
             'Authority': parsed.netloc,
             'Accept': '*/*',
             'Referer': url
         })
         
-        # ========================================================
-        # 1. TEMBAK API UTAMA: ?action=stream-url
-        # ========================================================
         if vid_id:
             api_url = f"{parsed.scheme}://{parsed.netloc}{parsed.path}?action=stream-url&id={vid_id}"
             print(f"  [🔍 API PROBE] Menembak API JSON (GET): {api_url}")
@@ -312,16 +359,12 @@ def tembus_halahgan(url, session):
             if r_api.status_code == 200:
                 try:
                     data = r_api.json()
-                    # Cek jika respons {"ok":true,"url":"https://..."}
                     if data.get('ok') and data.get('url'):
                         print(f"  [✅ BERHASIL] Ditemukan dari API JSON: {data['url']}")
                         return bersihkan_link(data['url'])
                 except Exception as e:
                     print(f"  [⚠️ WARNING] Gagal parse JSON API: {e}")
 
-        # ========================================================
-        # 2. FALLBACK: FORENSIK REGEX JIKA API MENGALAMI ZONK
-        # ========================================================
         print("  [🔄 FALLBACK] Mencari lewat Regex Forensik HTML...")
         r = session.get(url, timeout=15, allow_redirects=True)
         print(f"  [🔍 DEBUG] Status Code Halaman: {r.status_code}")
@@ -333,7 +376,6 @@ def tembus_halahgan(url, session):
         html_unpacked = unpack_js(html_text).replace('\\/', '/')
         gabungan = html_text + " " + html_unpacked + " " + unquote(html_unpacked)
 
-        # Coba paksa regex super longgar dari hasil forensik
         pola_brutal = [
             r'(https?://stor\.halahgan\.com[^"\'<>]+)',
             r'(/stream/[^"\'<>]+?\.mp4)'
@@ -359,7 +401,6 @@ def cari_link_video(html_text, target_url):
         except: pass
         
     raw_links = []
-    # FIX: Hapus \s untuk Regex fallback general juga
     raw_links.extend(re.findall(r'(https?://[a-zA-Z0-9.-]+\.cloudflarestorage\.com/[^"\'<>]+)', html_text))
     raw_links.extend(re.findall(r'(https?://[a-zA-Z0-9_.-]+googlevideo\.com/videoplayback[^"\'<>]+)', html_text))
     raw_links.extend(re.findall(r'play_url["\\]*?:["\\]*?(https?://[^"\'<>]+)', html_text))
@@ -442,7 +483,10 @@ def api_scrape():
     all_links_found = []
     
     try:
-        if 'yourupload.com' in target_lower:
+        if 'wibufile' in target_lower:
+            mp4_url = tembus_wibufile(decode_url, session)
+            if mp4_url: all_links_found.append(mp4_url)
+        if not mp4_url and 'yourupload.com' in target_lower:
             mp4_url = tembus_yourupload(decode_url, session)
             if mp4_url: all_links_found.append(mp4_url)
         if not mp4_url and any(x in target_lower for x in ['vidhide', 'callistanise']):
@@ -481,7 +525,34 @@ def api_scrape():
 
         if mp4_url: 
             final_mp4 = bersihkan_link(transmutasi_halahgan(mp4_url))
-            print(f"  [✅ FINAL MATCH] URL Video: {final_mp4}")
+            
+            if 'halahgan.com' in final_mp4.lower():
+                print("\n  [🔍 SMART VERIFY] Mengecek inkonsistensi nama file Halahgan...")
+                try:
+                    probe_headers = {'User-Agent': GLOBAL_UA, 'Referer': referer_sakti, 'Range': 'bytes=0-10'}
+                    probe = session.get(final_mp4, headers=probe_headers, timeout=7)
+                    if probe.status_code == 404:
+                        print("  [🔄 SMART VERIFY] 404 Ditemukan! Menghapus kurung pada nama file...")
+                        parsed_url = urlparse(final_mp4)
+                        path_parts = parsed_url.path.split('/')
+                        if path_parts:
+                            filename = path_parts[-1]
+                            clean_filename = re.sub(r'(%5B|%5D|%28|%29|\[|\]|\(|\))', '', filename, flags=re.IGNORECASE)
+                            path_parts[-1] = clean_filename
+                            new_path = '/'.join(path_parts)
+                            stripped_mp4 = f"{parsed_url.scheme}://{parsed_url.netloc}{new_path}{'?' + parsed_url.query if parsed_url.query else ''}"
+                            
+                            print(f"  [🔍 SMART VERIFY] Mencoba versi bersih: {stripped_mp4}")
+                            probe2 = session.get(stripped_mp4, headers=probe_headers, timeout=7)
+                            if probe2.status_code < 400:
+                                print("  [✅ SMART VERIFY] Versi bersih berhasil!")
+                                final_mp4 = stripped_mp4
+                    else:
+                        print(f"  [✅ SMART VERIFY] Versi original ({probe.status_code}) VALID!")
+                except Exception as e:
+                    print(f"  [⚠️ SMART VERIFY GAGAL] {e}")
+
+            print(f"\n  [✅ FINAL MATCH] URL Video: {final_mp4}")
             return jsonify({"status": "success", "url": final_mp4, "referer": referer_sakti, "all_links": list(set(all_links_found))})
         
         print(f"  [❌ GAGAL MATCH] Tidak menemukan url video.")
@@ -528,7 +599,8 @@ def api_proxy():
                 cek_url = qs['url'][0].replace('https:/', 'https://') if qs['url'][0].startswith('https:/') and not qs['url'][0].startswith('https://') else qs['url'][0]
         except: pass
 
-        if 'filedon' in cek_url.lower(): real_mp4 = tembus_filedon(cek_url, session, ref_asli if ref_asli else 'https://nimegami.id/')
+        if 'wibufile' in cek_url.lower(): real_mp4 = tembus_wibufile(cek_url, session)
+        elif 'filedon' in cek_url.lower(): real_mp4 = tembus_filedon(cek_url, session, ref_asli if ref_asli else 'https://nimegami.id/')
         elif 'yourupload.com' in cek_url.lower(): real_mp4 = tembus_yourupload(cek_url, session)
         elif any(x in cek_url.lower() for x in ['vidhide', 'callistanise']): real_mp4 = tembus_vidhide(cek_url, session)
         elif 'blogger.com/video.g' in cek_url.lower(): real_mp4 = tembus_blogger(cek_url, session)
@@ -578,7 +650,6 @@ def api_proxy():
         'Connection': 'keep-alive'
     }
     
-    # 📌 INJEKSI HEADER SPESIFIK BERDASARKAN CURL HALAHGAN
     if 'halahgan' in url_lower:
         headers.update({
             'Authority': 'stor.halahgan.com',
@@ -594,17 +665,46 @@ def api_proxy():
     if req_range and not ('.m3u8' in url_lower or 'mpegurl' in url_lower):
         headers['Range'] = req_range
         
+    def perform_request(target_url, use_cffi=False):
+        if use_cffi:
+            sess = create_op_session()
+            if karcis_cookie: sess.headers.update({'Cookie': karcis_cookie})
+            resp = sess.get(target_url, headers=headers, stream=True, allow_redirects=True, timeout=15)
+        else:
+            resp = std_requests.get(target_url, headers=headers, stream=True, allow_redirects=True, verify=False, timeout=7)
+        
+        if resp.status_code == 404 and 'halahgan.com' in target_url.lower():
+            print("  [🔄 SMART RETRY] URL Proxy Halahgan 404, mencoba versi tanpa kurung...")
+            parsed_url = urlparse(target_url)
+            path_parts = parsed_url.path.split('/')
+            if path_parts:
+                filename = path_parts[-1]
+                clean_filename = re.sub(r'(%5B|%5D|%28|%29|\[|\]|\(|\))', '', filename, flags=re.IGNORECASE)
+                path_parts[-1] = clean_filename
+                new_path = '/'.join(path_parts)
+                stripped = f"{parsed_url.scheme}://{parsed_url.netloc}{new_path}{'?' + parsed_url.query if parsed_url.query else ''}"
+                
+                if use_cffi:
+                    resp2 = sess.get(stripped, headers=headers, stream=True, allow_redirects=True, timeout=15)
+                else:
+                    resp2 = std_requests.get(stripped, headers=headers, stream=True, allow_redirects=True, verify=False, timeout=7)
+                
+                if resp2.status_code < 400:
+                    return resp2, stripped
+        return resp, target_url
+
     try:
-        try:
-            r = std_requests.get(video_url, headers=headers, stream=True, allow_redirects=True, verify=False, timeout=15)
-            if r.status_code >= 400:
-                session = create_op_session()
-                if karcis_cookie: session.headers.update({'Cookie': karcis_cookie})
-                r = session.get(video_url, headers=headers, stream=True, allow_redirects=True, timeout=15)
-        except Exception:
-            session = create_op_session()
-            if karcis_cookie: session.headers.update({'Cookie': karcis_cookie})
-            r = session.get(video_url, headers=headers, stream=True, allow_redirects=True, timeout=15)
+        domain_galak = any(x in url_lower for x in ['wibufile', 'halahgan', 'stordl', 'filedon', 'krakenfiles', 'mitedrive', 'berkasdrive'])
+        
+        if domain_galak:
+            r, video_url = perform_request(video_url, use_cffi=True)
+        else:
+            try:
+                r, video_url = perform_request(video_url, use_cffi=False)
+                if r.status_code >= 400:
+                    r, video_url = perform_request(video_url, use_cffi=True)
+            except Exception:
+                r, video_url = perform_request(video_url, use_cffi=True)
             
         if r.status_code >= 400: 
             return f"Gudang memblokir proxy (Code: {r.status_code})", r.status_code
@@ -649,4 +749,5 @@ if __name__ == '__main__':
     print("==================================================================")
     print("🚀 PYTHON HYBRID STREAMER (V77 - MODE DETEKTIF HALAHGAN)          ")
     print("==================================================================")
-    app.run(host='0.0.0.0', port=3001, debug=True, threaded=True)
+    port = int(os.environ.get("PORT", 3001))
+    app.run(host='0.0.0.0', port=port, debug=False, threaded=True)
